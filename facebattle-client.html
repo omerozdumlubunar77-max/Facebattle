@@ -1,0 +1,147 @@
+﻿<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>FaceBattle</title>
+<script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
+<style>
+body{background:#0f0f0f;color:#fff;font-family:Arial;text-align:center;padding:20px}
+h1{background:linear-gradient(45deg,#00d4ff,#ff006e);-webkit-background-clip:text;-webkit-text-fill-color:transparent;font-size:2.5em}
+.login-card{background:#1a1a2e;border:1px solid #00d4ff;border-radius:20px;padding:30px;max-width:400px;margin:50px auto}
+input{width:100%;padding:10px;margin:10px 0;background:#000;border:1px solid #00d4ff;color:#fff;border-radius:10px}
+button{padding:15px 30px;background:linear-gradient(45deg,#00d4ff,#7b2cbf);border:none;color:#fff;border-radius:20px;cursor:pointer;font-size:1.1em;margin:5px}
+.battle-arena{display:none;grid-template-columns:1fr 1fr;gap:20px;max-width:900px;margin:0 auto}
+.battle-arena.active{display:grid}
+.player-card{background:#1a1a2e;border:2px solid #00d4ff;border-radius:15px;padding:15px}
+video{width:100%;border-radius:10px;background:#000}
+.score{font-size:3em;color:#00d4ff;font-weight:bold}
+.waiting{display:none;font-size:1.5em;color:#00d4ff;margin-top:50px}
+.waiting.active{display:block}
+.result{display:none;position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.9);justify-content:center;align-items:center}
+.result.active{display:flex}
+.result-card{background:#1a1a2e;border:2px solid #00d4ff;border-radius:20px;padding:30px;text-align:center}
+.winner{color:#ffd700;font-size:2em}
+.loser{color:#ff006e;font-size:2em}
+</style>
+</head>
+<body>
+<h1>FaceBattle</h1>
+<p>1v1 Looksmaxxing Battle</p>
+<div class="login-card" id="loginScreen">
+<input type="text" id="playerName" placeholder="Dein Name" value="Max">
+<input type="text" id="serverUrl" placeholder="Server URL" value="http://localhost:3000">
+<button onclick="connectToServer()">Battle Starten</button>
+</div>
+<div class="waiting" id="waitingScreen">
+<div>⏳ Suche Gegner...</div>
+<button onclick="leaveQueue()" style="margin-top:20px">Abbrechen</button>
+</div>
+<div class="battle-arena" id="battleArena">
+<div class="player-card">
+<div>Du: <span id="p1Rating">1000</span></div>
+<video id="localVideo" autoplay playsinline muted style="transform:scaleX(-1)"></video>
+<div class="score" id="localScore">--</div>
+<button onclick="startScan()">SCAN</button>
+</div>
+<div class="player-card">
+<div>Gegner: <span id="p2Rating">1000</span></div>
+<video id="remoteVideo" autoplay playsinline></video>
+<div class="score" id="remoteScore">--</div>
+</div>
+</div>
+<div class="result" id="resultScreen">
+<div class="result-card">
+<div id="resultTitle" class="winner">GEWONNEN!</div>
+<div style="font-size:2em;margin:20px 0">Du: <span id="rYourScore">0</span> vs Gegner: <span id="rOppScore">0</span></div>
+<button onclick="location.reload()">Neues Battle</button>
+</div>
+</div>
+<script>
+let socket,pc,localStream,isScan=false;
+let myScore=null;
+
+async function connectToServer(){
+  const name=document.getElementById('playerName').value||'Anon';
+  const url=document.getElementById('serverUrl').value||'http://localhost:3000';
+  socket=io(url);
+  
+  socket.on('connect',()=>{
+    socket.emit('join-queue',{name:name});
+    document.getElementById('loginScreen').style.display='none';
+    document.getElementById('waitingScreen').classList.add('active');
+  });
+  
+  socket.on('battle-found',async(data)=>{
+    document.getElementById('waitingScreen').classList.remove('active');
+    document.getElementById('battleArena').classList.add('active');
+    document.getElementById('p2Rating').textContent=data.opponent.rating;
+    await setupWebRTC(data.opponent.id);
+  });
+  
+  socket.on('offer',async(d)=>{
+    await pc.setRemoteDescription(new RTCSessionDescription(d.offer));
+    const a=await pc.createAnswer();
+    await pc.setLocalDescription(a);
+    socket.emit('answer',{target:d.sender,answer:a});
+  });
+  
+  socket.on('answer',async(d)=>{
+    await pc.setRemoteDescription(new RTCSessionDescription(d.answer));
+  });
+  
+  socket.on('ice-candidate',async(d)=>{
+    await pc.addIceCandidate(new RTCIceCandidate(d.candidate));
+  });
+  
+  socket.on('opponent-scanning',()=>{
+    document.getElementById('remoteScore').textContent='...';
+  });
+  
+  socket.on('battle-result',(data)=>{
+    document.getElementById('resultScreen').classList.add('active');
+    document.getElementById('resultTitle').textContent=data.winner?'🏆 GEWONNEN!':'❌ VERLOREN';
+    document.getElementById('resultTitle').className=data.winner?'winner':'loser';
+    document.getElementById('rYourScore').textContent=data.yourScore.toFixed(1);
+    document.getElementById('rOppScore').textContent=data.opponentScore.toFixed(1);
+  });
+  
+  socket.on('opponent-left',()=>{
+    alert('Gegner hat verlassen!');
+    location.reload();
+  });
+}
+
+function leaveQueue(){
+  if(socket)socket.disconnect();
+  location.reload();
+}
+
+async function setupWebRTC(oppId){
+  pc=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});
+  localStream=await navigator.mediaDevices.getUserMedia({video:{width:640,height:480},audio:false});
+  document.getElementById('localVideo').srcObject=localStream;
+  localStream.getTracks().forEach(t=>pc.addTrack(t,localStream));
+  pc.ontrack=(e)=>{document.getElementById('remoteVideo').srcObject=e.streams[0];};
+  pc.onicecandidate=(e)=>{if(e.candidate)socket.emit('ice-candidate',{target:oppId,candidate:e.candidate});};
+  if(socket.id<oppId){
+    const o=await pc.createOffer();
+    await pc.setLocalDescription(o);
+    socket.emit('offer',{target:oppId,offer:o});
+  }
+}
+
+function startScan(){
+  if(isScan)return;
+  isScan=true;
+  document.getElementById('localScore').textContent='Scanning...';
+  setTimeout(()=>{
+    const score=(Math.random()*3+5.5).toFixed(1);
+    document.getElementById('localScore').textContent=score;
+    myScore=parseFloat(score);
+    socket.emit('scan-complete',{score:myScore,details:{symmetry:7,golden_ratio:6,facial_thirds:7}});
+    isScan=false;
+  },3000);
+}
+</script>
+</body>
+</html>
